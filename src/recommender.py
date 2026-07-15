@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import List, Dict, Tuple, Optional
 from dataclasses import dataclass
 import math
+import warnings
 from statistics import mean
 
 @dataclass
@@ -56,35 +57,11 @@ class Recommender:
         self.tempo_max = max(tempos) if tempos else 200.0
 
     def recommend(self, user: UserProfile, k: int = 5) -> List[Song]:
-        # Simple scoring that combines categorical matches and Gaussian closeness
-        # Recommended scorer: Gaussian kernel on normalized numeric features.
-        # Default sigma for normalized (0-1) features: 0.1 (moderate tolerance).
-        energy_sigma = 0.1
-
+        # Delegate to the single source-of-truth scorer so the OOP and
+        # dict-based entry points can never diverge in their weights.
         scored: List[Tuple[float, Song]] = []
         for s in self.songs:
-            score = 0.0
-            reasons = []
-
-            # Genre and mood exact matches (strong signal)
-            if s.genre == user.favorite_genre:
-                score += 1.0
-                reasons.append('genre')
-            if s.mood == user.favorite_mood:
-                score += 0.8
-                reasons.append('mood')
-
-            # Energy closeness (Gaussian)
-            e_score = gaussian_score(s.energy, user.target_energy, xmin=0.0, xmax=1.0, sigma=energy_sigma)
-            score += e_score * 2.0
-            reasons.append(f'energy:{e_score:.2f}')
-
-            # Acoustic preference (soft boost)
-            if user.likes_acoustic:
-                score += s.acousticness * 0.5
-            else:
-                score += (1.0 - s.acousticness) * 0.2
-
+            score, _ = score_song(user, _song_to_dict(s))
             scored.append((score, s))
 
         # sort by descending score
@@ -93,12 +70,12 @@ class Recommender:
 
     def explain_recommendation(self, user: UserProfile, song: Song) -> str:
         parts = []
-        if song.genre == user.favorite_genre:
+        if _norm_cat(song.genre) is not None and _norm_cat(song.genre) == _norm_cat(user.favorite_genre):
             parts.append(f"Matches your favorite genre: {song.genre}")
-        if song.mood == user.favorite_mood:
+        if _norm_cat(song.mood) is not None and _norm_cat(song.mood) == _norm_cat(user.favorite_mood):
             parts.append(f"Matches your mood: {song.mood}")
 
-        e_score = gaussian_score(song.energy, user.target_energy, xmin=0.0, xmax=1.0, sigma=0.1)
+        e_score = gaussian_score(song.energy, _clamp01(user.target_energy), xmin=0.0, xmax=1.0, sigma=0.1)
         parts.append(f"Energy closeness: {e_score:.2f}")
 
         if user.likes_acoustic:
@@ -129,32 +106,48 @@ def load_songs(csv_path: str) -> List[Dict]:
             results.append(row)
     return results
 
+def _read_prefs(user_prefs) -> Tuple[Optional[str], Optional[str], Optional[float], bool]:
+    """Extract (genre, mood, target_energy, likes_acoustic) from a UserProfile or dict.
+
+    Single source of truth so score_song and recommend_songs read prefs identically.
+    """
+    if isinstance(user_prefs, UserProfile):
+        return (
+            user_prefs.favorite_genre,
+            user_prefs.favorite_mood,
+            user_prefs.target_energy,
+            user_prefs.likes_acoustic,
+        )
+    return (
+        user_prefs.get('favorite_genre', user_prefs.get('genre')),
+        user_prefs.get('favorite_mood', user_prefs.get('mood')),
+        user_prefs.get('target_energy', user_prefs.get('energy')),
+        user_prefs.get('likes_acoustic', False),
+    )
+
 def score_song(user_prefs: Dict, song: Dict) -> Tuple[float, List[str]]:
-    """Score a single song against user preferences using weighted recipe signals."""
+    """Score a single song against user preferences using weighted recipe signals.
+
+    Categorical matching is case- and whitespace-insensitive, and target_energy is
+    clamped to [0, 1] so out-of-range input degrades gracefully instead of silently
+    flatlining the energy term.
+    """
     reasons: List[str] = []
     score = 0.0
 
-    if isinstance(user_prefs, UserProfile):
-        target_energy = user_prefs.target_energy
-        favorite_genre = user_prefs.favorite_genre
-        favorite_mood = user_prefs.favorite_mood
-        likes_acoustic = user_prefs.likes_acoustic
-    else:
-        target_energy = user_prefs.get('target_energy', user_prefs.get('energy'))
-        favorite_genre = user_prefs.get('favorite_genre', user_prefs.get('genre'))
-        favorite_mood = user_prefs.get('favorite_mood', user_prefs.get('mood'))
-        likes_acoustic = user_prefs.get('likes_acoustic', False)
+    favorite_genre, favorite_mood, target_energy, likes_acoustic = _read_prefs(user_prefs)
 
-    if favorite_genre is not None and song.get('genre') == favorite_genre:
+    # `favorite_genre` may be an empty string (no preference) -> treat as absent.
+    if favorite_genre and _norm_cat(song.get('genre')) == _norm_cat(favorite_genre):
         score += 3.0
         reasons.append('genre')
 
-    if favorite_mood is not None and song.get('mood') == favorite_mood:
+    if favorite_mood and _norm_cat(song.get('mood')) == _norm_cat(favorite_mood):
         score += 2.0
         reasons.append('mood')
 
     if target_energy is not None and 'energy' in song:
-        s = gaussian_score(song['energy'], target_energy, xmin=0.0, xmax=1.0, sigma=0.1)
+        s = gaussian_score(song['energy'], _clamp01(target_energy), xmin=0.0, xmax=1.0, sigma=0.1)
         score += s * 2.0
         reasons.append(f'energy:{s:.2f}')
 
@@ -168,7 +161,17 @@ def score_song(user_prefs: Dict, song: Dict) -> Tuple[float, List[str]]:
     return score, reasons
 
 def recommend_songs(user_prefs: Dict, songs: List[Dict], k: int = 5) -> List[Tuple[Dict, float, str]]:
-    """Return the top-k songs ranked by their computed recommendation scores."""
+    """Return the top-k songs ranked by their computed recommendation scores.
+
+    Emits warnings when a stated preference cannot influence the ranking (a genre or
+    mood absent from the catalog, or an out-of-range target_energy) so silent
+    no-op preferences become visible instead of producing confident nonsense.
+    """
+    favorite_genre, favorite_mood, target_energy, _ = _read_prefs(user_prefs)
+    _warn_if_unmatched(favorite_genre, 'genre', songs)
+    _warn_if_unmatched(favorite_mood, 'mood', songs)
+    _warn_if_energy_out_of_range(target_energy)
+
     scored: List[Tuple[Dict, float, str]] = [
         (song, score, ", ".join(reasons))
         for song in songs
@@ -178,6 +181,49 @@ def recommend_songs(user_prefs: Dict, songs: List[Dict], k: int = 5) -> List[Tup
 
 
 # --- Scoring helpers ---
+def _norm_cat(value: Optional[str]) -> Optional[str]:
+    """Normalize a categorical value (genre/mood) for tolerant equality matching.
+
+    Case- and whitespace-insensitive so 'Pop', ' pop ', and 'pop' all compare equal.
+    """
+    if value is None:
+        return None
+    return str(value).strip().lower()
+
+def _clamp01(x: float) -> float:
+    """Clamp a numeric value into [0, 1]."""
+    return max(0.0, min(1.0, x))
+
+def _song_to_dict(song: "Song") -> Dict:
+    """Project a Song dataclass onto the dict shape score_song expects."""
+    return {
+        'genre': song.genre,
+        'mood': song.mood,
+        'energy': song.energy,
+        'acousticness': song.acousticness,
+    }
+
+def _warn_if_unmatched(value: Optional[str], field: str, songs: List[Dict]) -> None:
+    """Warn if a stated categorical preference matches no song in the catalog."""
+    if not value:
+        return
+    target = _norm_cat(value)
+    if not any(_norm_cat(s.get(field)) == target for s in songs):
+        warnings.warn(
+            f"No song in the catalog matches {field}={value!r}; "
+            f"this preference had no effect on the ranking.",
+            stacklevel=2,
+        )
+
+def _warn_if_energy_out_of_range(target_energy: Optional[float]) -> None:
+    """Warn if target_energy falls outside [0, 1] (it will be clamped when scored)."""
+    if target_energy is not None and not (0.0 <= target_energy <= 1.0):
+        warnings.warn(
+            f"target_energy={target_energy} is outside [0, 1]; "
+            f"clamping to {_clamp01(target_energy)} for scoring.",
+            stacklevel=2,
+        )
+
 def normalize(x: float, xmin: float, xmax: float) -> float:
     """Normalize a value into the range [0, 1]."""
     if xmax == xmin:

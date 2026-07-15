@@ -129,6 +129,99 @@ Rank Title                    Score    Reasons
 
 ---
 
+## Adversarial / Edge-Case Profiles
+
+To probe the scoring logic, we ran the recommender against a set of profiles designed
+to trick it — conflicting preferences, values absent from the catalog, wrong
+capitalization, and out-of-range input. Below is the raw terminal output (top 5) for
+each. Note the `UserWarning` lines: after hardening, the scorer now flags preferences
+that cannot influence the ranking instead of silently returning confident nonsense.
+
+**A. The Contradiction** — sad/acoustic taste but a demand for maximum energy:
+
+```text
+A. The Contradiction (sad+acoustic BUT max energy)
+   prefs: genre='classical' mood='melancholic' energy=0.95 acoustic=True
+   1. Elegy in Blue        genre=classical  mood=melancholic  energy=0.3   score= 5.48  [genre, mood, energy:0.00, acousticness]
+   2. Neon Horizon         genre=edm        mood=euphoric     energy=0.95  score= 2.02  [energy:1.00, acousticness]
+   3. Gym Hero             genre=pop        mood=intense      energy=0.93  score= 1.99  [energy:0.98, acousticness]
+   4. Ironclad             genre=metal      mood=aggressive   energy=0.98  score= 1.92  [energy:0.96, acousticness]
+   5. Storm Runner         genre=rock       mood=intense      energy=0.91  score= 1.90  [energy:0.92, acousticness]
+```
+
+**B. The Ghost Preference** — a genre and mood that do not exist in the catalog:
+
+```text
+UserWarning: No song in the catalog matches genre='k-pop'; this preference had no effect on the ranking.
+UserWarning: No song in the catalog matches mood='sad'; this preference had no effect on the ranking.
+
+B. The Ghost Preference (genre & mood absent from catalog)
+   prefs: genre='k-pop' mood='sad' energy=0.5 acoustic=False
+   1. Velvet Hours         genre=r&b        mood=romantic     energy=0.48  score= 2.08  [energy:0.98, acousticness]
+   2. Dusty Backroads      genre=country    mood=nostalgic    energy=0.55  score= 1.85  [energy:0.88, acousticness]
+   3. Delta Midnight       genre=blues      mood=soulful      energy=0.44  score= 1.73  [energy:0.84, acousticness]
+   4. Midnight Coding      genre=lofi       mood=chill        energy=0.42  score= 1.51  [energy:0.73, acousticness]
+   5. Focus Flow           genre=lofi       mood=focused      energy=0.4   score= 1.26  [energy:0.61, acousticness]
+```
+
+**C. The Case Trap** — correct taste, wrong capitalization (now matches C' exactly):
+
+```text
+C. The Case Trap (right taste, wrong capitalization)
+   prefs: genre='Pop' mood='Happy' energy=0.8 acoustic=False
+   1. Sunrise City         genre=pop        mood=happy        energy=0.82  score= 7.12  [genre, mood, energy:0.98, acousticness]
+   2. Gym Hero             genre=pop        mood=intense      energy=0.93  score= 4.05  [genre, energy:0.43, acousticness]
+   3. Rooftop Lights       genre=indie pop  mood=happy        energy=0.76  score= 3.98  [mood, energy:0.92, acousticness]
+   4. Concrete Dreams      genre=hip hop    mood=energetic    energy=0.8   score= 2.18  [energy:1.00, acousticness]
+   5. Groove Machine       genre=funk       mood=groovy       energy=0.78  score= 2.14  [energy:0.98, acousticness]
+```
+
+**C'. Control** — same taste, correct lowercase (identical to C after the fix):
+
+```text
+C'. Control (same taste, correct lowercase)
+   prefs: genre='pop' mood='happy' energy=0.8 acoustic=False
+   1. Sunrise City         genre=pop        mood=happy        energy=0.82  score= 7.12  [genre, mood, energy:0.98, acousticness]
+   2. Gym Hero             genre=pop        mood=intense      energy=0.93  score= 4.05  [genre, energy:0.43, acousticness]
+   3. Rooftop Lights       genre=indie pop  mood=happy        energy=0.76  score= 3.98  [mood, energy:0.92, acousticness]
+   4. Concrete Dreams      genre=hip hop    mood=energetic    energy=0.8   score= 2.18  [energy:1.00, acousticness]
+   5. Groove Machine       genre=funk       mood=groovy       energy=0.78  score= 2.14  [energy:0.98, acousticness]
+```
+
+**D. Out-of-bounds energy** — `target_energy=2.5` is clamped to 1.0 and warned:
+
+```text
+UserWarning: target_energy=2.5 is outside [0, 1]; clamping to 1.0 for scoring.
+
+D. Out-of-bounds energy (target 2.5, no clamp)
+   prefs: genre='edm' mood='euphoric' energy=2.5 acoustic=False
+   1. Neon Horizon         genre=edm        mood=euphoric     energy=0.95  score= 6.96  [genre, mood, energy:0.88, acousticness]
+   2. Ironclad             genre=metal      mood=aggressive   energy=0.98  score= 2.16  [energy:0.98, acousticness]
+   3. Gym Hero             genre=pop        mood=intense      energy=0.93  score= 1.76  [energy:0.78, acousticness]
+   4. Storm Runner         genre=rock       mood=intense      energy=0.91  score= 1.51  [energy:0.67, acousticness]
+   5. Sunrise City         genre=pop        mood=happy        energy=0.82  score= 0.56  [energy:0.20, acousticness]
+```
+
+**E. Numeric irrelevance** — demands energy 0.98 from a low-energy genre; the one
+song that delivers it (Ironclad, 0.98) is stuck at #5 behind genre/mood matches:
+
+```text
+E. Numeric-irrelevance (perfect energy, wrong genre vs wrong energy, right genre)
+   prefs: genre='lofi' mood='chill' energy=0.98 acoustic=True
+   1. Library Rain         genre=lofi       mood=chill        energy=0.35  score= 5.43  [genre, mood, energy:0.00, acousticness]
+   2. Midnight Coding      genre=lofi       mood=chill        energy=0.42  score= 5.36  [genre, mood, energy:0.00, acousticness]
+   3. Focus Flow           genre=lofi       mood=focused      energy=0.4   score= 3.39  [genre, energy:0.00, acousticness]
+   4. Spacewalk Thoughts   genre=ambient    mood=chill        energy=0.28  score= 2.46  [mood, energy:0.00, acousticness]
+   5. Ironclad             genre=metal      mood=aggressive   energy=0.98  score= 2.01  [energy:1.00, acousticness]
+```
+
+Profiles A and E expose a *design* limitation rather than a bug: categorical signals
+(genre +3.0, mood +2.0) structurally outrank the numeric energy term (max +2.0), so a
+strong `target_energy` preference only ever acts as a tie-breaker within a matched
+genre.
+
+---
+
 ## Experiments You Tried
 
 Use this section to document the experiments you ran. For example:
