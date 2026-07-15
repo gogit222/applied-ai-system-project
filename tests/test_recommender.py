@@ -1,4 +1,4 @@
-from src.recommender import Song, UserProfile, Recommender
+from src.recommender import Song, UserProfile, Recommender, build_taste_profile, score_song
 
 def make_small_recommender() -> Recommender:
     songs = [
@@ -46,6 +46,15 @@ def test_recommend_returns_songs_sorted_by_score():
     assert results[0].mood == "happy"
 
 
+def test_build_taste_profile_defines_a_specific_preference():
+    profile = build_taste_profile()
+
+    assert profile.favorite_genre == "pop"
+    assert profile.favorite_mood == "happy"
+    assert profile.target_energy == 0.8
+    assert profile.likes_acoustic is False
+
+
 def test_explain_recommendation_returns_non_empty_string():
     user = UserProfile(
         favorite_genre="pop",
@@ -59,3 +68,25 @@ def test_explain_recommendation_returns_non_empty_string():
     explanation = rec.explain_recommendation(user, song)
     assert isinstance(explanation, str)
     assert explanation.strip() != ""
+
+
+def test_score_song_uses_weighted_recipe():
+    user = {
+        "favorite_genre": "pop",
+        "favorite_mood": "happy",
+        "target_energy": 0.8,
+        "likes_acoustic": False,
+    }
+    song = {
+        "genre": "pop",
+        "mood": "happy",
+        "energy": 0.8,
+        "acousticness": 0.2,
+    }
+
+    score, reasons = score_song(user, song)
+
+    assert score > 5.0
+    assert "genre" in reasons
+    assert "mood" in reasons
+    assert any(reason.startswith("energy:") for reason in reasons)

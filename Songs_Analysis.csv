@@ -1,0 +1,12 @@
+feature,type,recommended_encoding,usefulness,recommended_weight,notes,min,mean,max,std,top_categories
+id,identifier,ignore/keep-as-is,Low,0,Unique id; not useful for content similarity,,,,
+title,text,TF-IDF|embedding,Low-Medium,6,Short text; limited signal; use for keyword matches,,,,
+artist,categorical,one-hot|embedding,Medium,10,Captures same-artist similarity; can be used as boost,,,,"LoRoom:2;Neon Echo:2"
+genre,categorical,one-hot|embedding,High,18,Strong stylistic signal; important for coarse filtering,,,,"lofi:3;pop:2"
+mood,categorical,one-hot|embedding,High,12,User-perceived tag; complements genre,,,,"chill:3;happy:2;intense:2"
+energy,numeric,scale (MinMax|Standard),High,10,Perceptual intensity (0–1) — keep numeric,0.28,0.599,0.93,0.256,
+tempo_bpm,numeric,scale (MinMax),High,10,Tempo in BPM; scale to 0–1 before combining,60,101.6,152,29.95,
+valence,numeric,scale (MinMax|Standard),High,8,Musical positiveness (0–1) — useful for mood matching,0.48,0.65,0.84,0.128,
+danceability,numeric,scale (MinMax|Standard),High,8,How danceable (0–1) — useful for energy/dance preferences,0.41,0.663,0.88,0.141,
+acousticness,numeric,scale (MinMax|Standard),Medium,4,Acoustic vs electronic signal (0–1) — helps match acoustic tastes,0.05,0.506,0.92,0.357,
+derived,composite,PCA|engineered,Medium,5,Tempo bins, combined intensity (energy+tempo), or PCA over audio features help compactness,,,,
